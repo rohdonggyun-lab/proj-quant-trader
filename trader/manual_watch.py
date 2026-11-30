@@ -58,7 +58,7 @@ class ManualWatch:
                 side = '매도'
             events.append({'time': datetime.now().strftime('%H:%M'), 'side': side, 'code': code, 'name': name,
                            'qty': abs(delta), 'price': price, 'amount': abs(delta) * price,
-                           'estimated': side == '매도'})
+                           'cost': old['avg'] * abs(delta), 'estimated': side == '매도'})
         self.state['snapshot'] = held
         self._sync_manual(held)
         if events:
@@ -90,21 +90,13 @@ class ManualWatch:
         except KISError as ex:
             self.note.log(f'직접 거래 기준 갱신 실패 : {ex}')
 
-    def summary(self):
-        """장 마감 뒤: 오늘 직접 한 거래와, 프로그램이 관리하지 않는 보유 종목"""
-        events = self.state.get('events', [])
-        try:
-            held = self.client.get_balance()
-        except KISError as ex:
-            self.note.log(f'직접 거래 정리 실패 : {ex}')
-            return
-        manual = {c: v for c, v in held.items() if c not in self.broker.positions}
-        if not events and not manual:
-            return
+    def summary(self, title=None):
+        """장 마감 정리: 총자산, 평가손익, 현금, 오늘 실현손익, 오늘 매매(프로그램+직접), 보유 종목"""
         prices = {}
-        for c in manual:
+        for c, p in list(self.broker.positions.items()) + list(self.broker.manual_positions.items()):
             try:
                 prices[c] = self.client.get_price(c)['price']
             except KISError:
-                prices[c] = manual[c]['avg_price']
-        self.note.post(*MSG.manual_summary(events, manual, prices))
+                prices[c] = p['avg_price']
+        title = title or f'📊 장 마감 정리 · {MSG.day(datetime.now())}'
+        self.note.post(*MSG.account_summary(self.broker, prices, title))

@@ -27,9 +27,9 @@ def short(name, n=8):
     return out
 
 
-def holdings_table(r, prices):
-    pos = list(r.broker.positions.items())
-    manual = list(r.broker.manual_positions.items())
+def holdings_table(broker, prices):
+    pos = list(broker.positions.items())
+    manual = list(broker.manual_positions.items())
     if not pos and not manual:
         return '보유 종목 없음 (현금 100%)'
     rows = []
@@ -114,7 +114,7 @@ def status(runners, prices):
         r = runners[0]
         blocks[1] = F.context(f'{r.spec["name"]} · {ACCOUNT_NAME[r.spec["account"]]} · 이번 주 교체 끝 · '
                               f'다음 교체는 다음 주 첫 거래일')
-        blocks += [summary(r, prices), F.code(holdings_table(r, prices))]
+        blocks += [summary(r, prices), F.code(holdings_table(r.broker, prices))]
         return title, blocks
     rows, eqs = [], []
     for r in runners:
@@ -127,7 +127,7 @@ def status(runners, prices):
         body += f'\n\n차이 ({runners[1].spec["name"]} − {runners[0].spec["name"]}) : {gap}'
     blocks.append(F.code(body))
     for r in runners:
-        blocks += [F.divider(), F.text(f'*{r.spec["name"]}*'), F.code(holdings_table(r, prices))]
+        blocks += [F.divider(), F.text(f'*{r.spec["name"]}*'), F.code(holdings_table(r.broker, prices))]
     return title, blocks
 
 
@@ -182,9 +182,11 @@ def market(index, logic_name):
 # ------------------------------------------------------------------ 직접 거래 (한투 앱 등)
 def manual_trades(events):
     rows = [[('▲' if e['side'] == '매수' else '▼') + e['side'], short(e['name']), f'{e["qty"]:,}주',
-             f'{e["price"]:,.0f}' + ('*' if e.get('estimated') else ''), F.won(e['amount'])] for e in events]
+             f'{e["price"]:,.0f}' + ('*' if e.get('estimated') else ''), F.won(e['amount']),
+             f'{F.won(e["profit"], sign=True)} ({F.signed_pct(e["profit"] / e["cost"] if e.get("cost") else 0)})'
+             if e.get('profit') not in ('', None) else ''] for e in events]
     title = f'🙋 직접 거래 감지 · {day(datetime.now())} {events[-1]["time"]}'
-    blocks = [F.header(title), F.code(F.table(['구분', '종목', '수량', '단가', '금액'], rows, right={2, 3, 4}))]
+    blocks = [F.header(title), F.code(F.table(['구분', '종목', '수량', '단가', '금액', '손익'], rows, right={2, 3, 4, 5}))]
     note = '프로그램이 산 종목이 아니면 프로그램은 팔지 않습니다. 쓴 현금만큼 프로그램이 쓸 돈이 줄어듭니다.'
     if any(e.get('estimated') for e in events):
         note = '* 매도 단가는 감지한 때의 현재가로 추정 · ' + note
@@ -194,24 +196,43 @@ def manual_trades(events):
         (f' 외 {len(events) - 1}건' if len(events) > 1 else ''), blocks
 
 
-def manual_summary(events, manual, prices):
-    title = f'🧾 오늘 직접 거래 정리 · {day(datetime.now())}'
+def mark(x):
+    return '🟢' if x > 0 else ('🔴' if x < 0 else '⚪')
+
+
+def account_summary(broker, prices, title):
+    """총자산, 평가손익, 현금, 오늘 실현손익과 오늘 매매·보유 종목 (모의계좌 장 마감 정리, 지금 수익률)"""
+    import csv
+    items = list(broker.positions.items()) + list(broker.manual_positions.items())
+    cost = sum(p['cost'] for _, p in items)
+    value = sum(p['qty'] * prices.get(c, p['avg_price']) for c, p in items)
+    eq = broker.equity(prices)
+    today = datetime.now().strftime('%Y-%m-%d')
+    rows = []
+    if broker.trades_file.exists():
+        with open(broker.trades_file, encoding='utf-8-sig', newline='') as f:
+            rows = [r for r in csv.DictReader(f) if r['time'].startswith(today)]
+    sells = [r for r in rows if r['side'] == 'SELL' and r['profit'] not in ('', None)]
+    realized = sum(float(r['profit']) for r in sells)
+    wins = sum(float(r['profit']) > 0 for r in sells)
     blocks = [F.header(title)]
-    if events:
-        rows = [[e['time'], ('▲' if e['side'] == '매수' else '▼') + e['side'], short(e['name']), f'{e["qty"]:,}주',
-                 F.won(e['amount'])] for e in events]
-        blocks.append(F.code(F.table(['시각', '구분', '종목', '수량', '금액'], rows, right={3, 4})))
-    else:
-        blocks.append(F.text('오늘 직접 한 거래는 없습니다.'))
-    if manual:
-        rows, cost, value = [], 0.0, 0.0
-        for c, v in manual.items():
-            now = prices.get(c, v['avg_price'])
-            cost += v['avg_price'] * v['qty']
-            value += now * v['qty']
-            rows.append([short(v['name']), f'{v["qty"]:,}', f'{v["avg_price"]:,.0f} → {now:,.0f}',
-                         F.pct(now / v['avg_price'] - 1 if v['avg_price'] else 0)])
-        blocks += [F.divider(), F.text(f'*직접 보유 종목* (프로그램이 관리하지 않음) · 평가 {F.won(value)}  '
-                                       f'({F.signed_pct(value / cost - 1 if cost else 0)})'),
-                   F.code(F.table(['종목', '수량', '매입가 → 현재가', '손익'], rows, right={1, 2, 3}))]
-    return title, blocks
+    if rows:
+        table = []
+        for r in rows:
+            gain = ''
+            if r['side'] == 'SELL' and r['profit'] not in ('', None):
+                p = float(r['profit'])
+                basis = float(r['amount']) - float(r['fee'] or 0) - float(r['tax'] or 0) - p
+                gain = f'{F.won(p, sign=True)} ({F.signed_pct(p / basis if basis else 0)})'
+            table.append([r['time'][11:16], '▼매도' if r['side'] == 'SELL' else '▲매수', short(r['name']),
+                          f'{int(r["qty"]):,}주', f'{float(r["price"]):,.0f}', gain])
+        blocks.append(F.code(F.table(['시각', '구분', '종목', '수량', '단가', '손익'], table, right={3, 4, 5})))
+    unreal = value - cost
+    blocks += [F.fields([
+        ('총자산', f'{F.won(eq)}  ({F.signed_pct(eq / broker.capital - 1)})'),
+        ('평가손익', f'{mark(unreal)} {F.won(unreal, sign=True)}  ({F.signed_pct(unreal / cost if cost else 0)})'),
+        ('현금', F.won(broker.cash)),
+        ('오늘 실현손익', f'{mark(realized)} {F.won(realized, sign=True)}  ·  매도 {len(sells)}건 '
+                     f'(이익 {wins}, 손실 {len(sells) - wins})')]),
+        F.code(holdings_table(broker, prices))]
+    return f'{title} · 총자산 {F.won(eq)} ({F.signed_pct(eq / broker.capital - 1)})', blocks

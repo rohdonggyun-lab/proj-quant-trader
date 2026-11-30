@@ -86,11 +86,16 @@ class Ledger:
         return self.cash + sum(p['qty'] * prices.get(c, p['avg_price']) for c, p in held)
 
     def record_manual(self, event):
-        """직접 거래 한 건을 매매 기록에 남긴다 (수수료·세금은 알 수 없어 0)"""
+        """직접 거래 한 건을 매매 기록에 남긴다. 매도는 수수료·세금을 config 값으로 추정해 손익까지"""
+        amount, fee, tax, profit = round(event['amount']), 0, 0, ''
+        if event['side'] == '매도':
+            fee, tax = round(amount * config.FEE_RATE), round(amount * config.STOCK_SELL_TAX)
+            profit = round(amount - fee - tax - event.get('cost', amount))
+        event['profit'] = profit
         self._record({'time': now_str(), 'side': 'BUY' if event['side'] == '매수' else 'SELL',
                       'code': event['code'], 'name': event['name'], 'qty': event['qty'],
-                      'price': round(event['price'], 2), 'amount': round(event['amount']), 'fee': 0, 'tax': 0,
-                      'profit': '', 'reason': '직접 거래 (잔고 비교로 감지'
+                      'price': round(event['price'], 2), 'amount': amount, 'fee': fee, 'tax': tax,
+                      'profit': profit, 'reason': '직접 거래 (잔고 비교로 감지'
                       + (', 단가는 현재가 추정)' if event.get('estimated') else ')')})
 
     def reconcile(self):
