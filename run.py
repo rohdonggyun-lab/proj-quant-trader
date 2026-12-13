@@ -33,6 +33,7 @@ from trader.market_data import NotReady, update, fetch_data, PROBE  # noqa: E402
 from trader.notifier import Notifier              # noqa: E402
 from trader import messages as MSG                # noqa: E402
 from trader.manual_watch import ManualWatch       # noqa: E402
+from trader import us_market                      # noqa: E402
 
 LOCK_PORT = 47285       # 중복 실행 방지용
 LOAD_DAYS = 300         # 계산에 읽는 최근 거래일 수 (모멘텀 최대 250+5일, 여유 포함)
@@ -242,13 +243,18 @@ def post_market(runners, index):
     """어제 장 마감 기준 시장 상황. 채널마다 한 번씩 보낸다"""
     mock = next((s for s in config.STRATEGIES if s['account'] == 'mock'), None)
     logic = f'⚪ 기본 ({mock["name"]})' if mock else '-'
+    try:
+        us = us_market.update(runners[0].client)
+    except Exception as ex:                         # 미국 지수를 못 받아도 코스피 알림은 보낸다
+        runners[0].note.log(f'미국 지수 받기 실패 : {ex}')
+        us = None
     seen = set()
     for r in runners:
         if r.spec['channel'] in seen:
             continue
         seen.add(r.spec['channel'])
         try:
-            r.note.post(*MSG.market(index, logic))
+            r.note.post(*MSG.market(index, logic, us))
         except Exception as ex:                     # 시장 상황 알림이 실패해도 매매는 계속한다
             r.note.log(f'시장 상황 알림 실패 : {ex}')
 

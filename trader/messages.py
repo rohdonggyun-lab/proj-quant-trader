@@ -137,7 +137,7 @@ BEST_LOGIC = {'G': '⚪ 기본', 'GB': '🟠 꺾일 때 (기본보다 손실이 
               'BG': '⚪ 기본'}
 
 
-def market(index, logic_name):
+def market(index, logic_name, us=None):
     """index: 코스피 전체. 마지막 날(어제) 장 마감 기준 시장 상황"""
     import momentum as M
     raw, conf = M.regimes(index)
@@ -174,6 +174,9 @@ def market(index, logic_name):
             run += 1
         blocks.append(F.context(f'{E[raw.iat[-1]]} {N[raw.iat[-1]]} 쪽으로 움직이는 중 '
                                 f'({run}/{M.REGIME_CONFIRM}일, {M.REGIME_CONFIRM}일 연속이면 상황이 바뀜)'))
+    if us:
+        blocks += [F.divider(), F.text(f'*🇺🇸 미국* · {day(max(s.index[-1] for s in us.values()))} 마감'),
+                   F.code(us_table(us))]
     blocks += [F.divider(),
                F.context(f'지금 모의투자 로직 : {logic_name}  ·  백테스트상 이 상황에 가장 나았던 로직 : {BEST_LOGIC[now]}')]
     return f'{title} · {E[now]} {N[now]} ({streak}거래일째)', blocks
@@ -236,3 +239,19 @@ def account_summary(broker, prices, title):
                      f'(이익 {wins}, 손실 {len(sells) - wins})')]),
         F.code(holdings_table(broker, prices))]
     return f'{title} · 총자산 {F.won(eq)} ({F.signed_pct(eq / broker.capital - 1)})', blocks
+
+
+def us_table(us):
+    """미국 지수: 종가, 전날 대비, 시장 상황(코스피와 같은 규칙), 60일선 대비"""
+    import momentum as M
+    from trader.us_market import INDEXES
+    rows = []
+    for code, s in us.items():
+        if len(s) < 61:
+            continue
+        _, conf = M.regimes(s)
+        ma60 = s.rolling(60).mean().iat[-1]
+        g = conf.iat[-1]
+        rows.append([INDEXES.get(code, code), f'{s.iat[-1]:,.2f}', F.signed_pct(s.iat[-1] / s.iat[-2] - 1),
+                     f'{M.REGIME_EMOJI[g]} {M.REGIME_NAMES[g]}', F.signed_pct(s.iat[-1] / ma60 - 1, 1)])
+    return F.table(['지수', '종가', '전날 대비', '상황', '60일선 대비'], rows, right={1, 2, 4})
